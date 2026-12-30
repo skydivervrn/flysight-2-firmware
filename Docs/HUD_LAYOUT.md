@@ -240,8 +240,8 @@ Glasses that leave the question unanswered are not asked again until the
 FlySight next enters active mode, because an unanswered GATT request eventually
 closes the channel.
 
-Not yet seen through the glasses: how the colours look, and shapes switching
-between a grey level (0x30) and a colour (0x3D) inside one frame.
+Checked on the ground through ENGO 3 glasses. Not confirmed there: shapes
+switching between a grey level (0x30) and a colour (0x3D) inside one frame.
 
 ## Units (`AL_Units`)
 
