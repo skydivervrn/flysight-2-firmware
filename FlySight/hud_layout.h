@@ -163,6 +163,7 @@ typedef struct
 	uint8_t units;     /* FS_HUD_UNITS_*                                    */
 	int8_t  decimals;  /* decimal places, 0..3                              */
 	uint8_t show_units;/* 0 = bare value, 1 = value + unit suffix           */
+	uint8_t color;     /* FS_HUD_COLOR_DEFAULT, or a palette code 1..255    */
 } FS_HudElement_t;
 
 /* show_units draws the element's unit beside the value, so a speed reads
@@ -179,6 +180,14 @@ typedef struct
  * case anyone has to remember — with one deliberate exception: on the split
  * status pieces 101..103 the flag turns on the PREFIX ("A:", "F:", "N:"), which
  * is the only thing distinguishing two battery percentages side by side. */
+
+/* color paints the WHOLE element — value, unit, arrow, caption, lane — in one
+ * of the 81 red-green codes of a colour ActiveLook display (Docs/HUD_LAYOUT.md
+ * has the palette). 0 means "draw it the way it was always drawn", with the
+ * grey commands, and NOT "black": 0x00 is black in the palette, invisible on a
+ * see-through panel, so nothing is lost by giving the code this meaning. On
+ * glasses with a grey display the member is ignored entirely. */
+#define FS_HUD_COLOR_DEFAULT  0
 
 typedef struct
 {
@@ -201,8 +210,8 @@ void FS_HudLayout_Default(FS_HudLayout_t *out);
  *
  * If `layout` has at least one element with field 100 (the status line) and
  * none with field 106 (the clock), append a 106 that copies x, y, font, units,
- * decimals and show_units from the FIRST 100 element, so the strip the status
- * line vacates at takeoff shows the stopwatch (or, under HUD_Mode 1, the lane
+ * decimals, show_units and color from the FIRST 100 element, so the strip the
+ * status line vacates at takeoff shows the stopwatch (or, under HUD_Mode 1, the lane
  * indicator) instead of nothing. Returns 1 if it appended, 0 otherwise.
  *
  * It does nothing when:

@@ -95,6 +95,30 @@ void FS_ActiveLook_Client_OnDisconnect(void);
 bool FS_ActiveLook_Client_CanSend(void);
 
 /**
+ * @brief Ask for the display type to be found out on this connection. Call once
+ *        the link is ready, and only if the answer will be used: without this
+ *        call PollDisplay sends nothing and logs nothing.
+ */
+void FS_ActiveLook_Client_WantDisplay(void);
+
+/**
+ * @brief Find out, in the background, what display the glasses have, by reading
+ *        their Hardware Revision String. Does nothing unless WantDisplay was
+ *        called on this connection. Call once per HUD update tick, i.e.
+ *        only once the link is ready and drawing. Issues at most one GATT
+ *        procedure per call and never waits; does nothing once the answer (or
+ *        its absence) is settled for this connection.
+ */
+void FS_ActiveLook_Client_PollDisplay(void);
+
+/**
+ * @brief True only when the glasses on the CURRENT link have said they carry a
+ *        colour display. False before the answer, on any failure to get one,
+ *        and with no link.
+ */
+bool FS_ActiveLook_Client_IsColorDisplay(void);
+
+/**
  * @brief Return the negotiated ATT MTU (stored from ACI_ATT_EXCHANGE_MTU_RESP).
  *        Returns 23 (BLE default) until an exchange has been completed.
  */

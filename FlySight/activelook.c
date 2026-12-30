@@ -129,6 +129,12 @@ static void OnActiveLookDiscoveryComplete(void)
     /* Select the display mode (was previously done inside AL_STATE_CFG_WRITE). */
     AL_SelectMode(FS_Config_Get()->al_mode - 1);
 
+    /* The glasses' display type decides one thing only: how a coloured element
+     * is drawn. A layout without one never asks, so for everybody who set no
+     * colour nothing new goes over this link at all. */
+    if (FS_ActiveLook_Mode0_WantsColor())
+        FS_ActiveLook_Client_WantDisplay();
+
     /* Direct-draw rendering: skip cfgWrite/layout-setup/cfgSet entirely (those save
      * to the glasses' persistent flash and proved unreliable). Go straight to CLEAR
      * then the periodic UPDATE, which draws with clear+txt every tick. */
@@ -389,6 +395,11 @@ static void FS_ActiveLook_Task(void)
             s_state = AL_STATE_READY;
             break;
         }
+        /* If the layout wants to know (WantDisplay, at link ready): ask the
+         * glasses what display they have, one small step per tick and only
+         * from here: the link is up and drawing, so whatever comes of the
+         * question cannot cost the HUD its start. */
+        FS_ActiveLook_Client_PollDisplay();
         if (s_currentMode && s_currentMode->update)
             s_currentMode->update();
         s_state = AL_STATE_READY;

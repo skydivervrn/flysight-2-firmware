@@ -55,6 +55,7 @@ AL_Line:       0   ; opens an element; the keys below describe it
 AL_Units:      0   ; 0 metric, 1 imperial, or one unit by name (see below)
 AL_Dec:        0   ; decimal places, 0..3
 AL_Unit_Show:  0   ; 0 = "148", 1 = "148 km/h" (unit drawn small)
+AL_Color:      0   ; 0 = default, 1..255 = palette code (colour glasses only)
 AL_X:        268   ; 0..303
 AL_Y:        208   ; 0..255
 AL_Font:       3   ; 0..7
@@ -188,6 +189,59 @@ takeoff marker can be up to five ticks (1.25 s at `AL_Rate: 250`) late — which
 is what it has already been inside field 100 since v0.0.14.
 
 Field `100` itself is untouched, byte for byte. Every card in the field has it.
+
+## Colour (`AL_Color`, since v0.0.49)
+
+One number per element, a code of the ActiveLook red-green palette. It paints
+the **whole element**: the value and its unit, the prefix of a status piece, the
+navigation arrow with its box, warning mark and caption, the competition lane.
+
+- `0`, or no key: the default. The element is drawn with the same commands, byte
+  for byte, as before v0.0.49 — on colour glasses too. `0x00` is black in the
+  palette, i.e. invisible on a see-through panel, so no usable colour is lost.
+- Anything outside 0..255 means the default. It is **not** clamped: codes are
+  names, not a scale.
+- One `AL_Color` per element; a repeated one cancels the colour, and
+  further ones do not bring it back. An app that predates the key leaves these
+  lines in a heap under the last element when it rewrites a layout; this way the
+  colours are lost instead of landing on the wrong element.
+- Like `AL_Units`, `AL_Dec` and `AL_Unit_Show` it states no position, so it does
+  not by itself switch the HUD away from the built-in layout.
+- A clock (106) derived from a status line (100) takes that line's colour along
+  with its position and font.
+
+The palette has 81 codes, nine levels of red by nine of green:
+
+```
+code = red | green
+red:   0x00 0x04 0x20 0x14 0x18 0x28 0x1C 0x38 0x3C   ; none .. most
+green: 0x00 0x01 0x02 0x41 0x81 0x82 0x43 0x83 0xC3   ; none .. most
+```
+
+So `195` (0xC3) is the greenest, `60` (0x3C) the reddest and `255` (0xFF) both
+at full. The file takes decimal numbers only.
+
+**Glasses with a grey display ignore the key**: they are never sent a colour
+command. Which display a pair has is read from the glasses themselves, from the
+standard Hardware Revision String (GATT 0x2A27): `MDP08` in it means colour, and
+everything else — `MDP05`, an unknown module, an error, no answer — means not.
+The question is asked only when the layout has a colour in it — without one the
+link carries exactly the traffic it did before v0.0.49 — and only after the link
+is ready and the HUD is drawing, so the first frames of a connection are always
+in the default look and the colours follow within a second or so. With a colour
+set, EVENT.CSV gets one line per connection; with none there is no such line:
+
+```
+ENGO display: 'ALK03-MDP08ACRG' colour=1
+ENGO display: unknown (read error 0x02) colour=0
+```
+
+Glasses that leave the question unanswered are not asked again until the
+FlySight next enters active mode, because an unanswered GATT request eventually
+closes the channel.
+
+Not yet seen through the glasses: how the colours look, and shapes switching
+between a grey level (0x30) and a colour (0x3D) inside one frame.
 
 ## Units (`AL_Units`)
 

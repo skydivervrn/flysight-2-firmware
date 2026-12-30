@@ -40,6 +40,12 @@ void FS_ActiveLook_Mode0_Init(void);
 FS_ActiveLook_SetupStatus_t FS_ActiveLook_Mode0_Setup(void);
 
 /**
+ * True when the layout resolved by Init draws at least one element in a colour
+ * of its own, i.e. when it matters what display the glasses have.
+ */
+bool FS_ActiveLook_Mode0_WantsColor(void);
+
+/**
  * Called whenever we want to redraw or update the data on the display.
  * Uses the config-based line definitions from FS_ActiveLook_Mode0_Init().
  */

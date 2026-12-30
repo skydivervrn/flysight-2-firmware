@@ -12,7 +12,8 @@ PYTHON = python3
 
 TESTS = test_time test_activelook test_flight_detect test_engo_bind test_hud_layout \
         test_ble_diag test_activelook_adv test_activelook_fsm test_crs test_nav_arrow \
-        test_comp_corridor test_activelook_mode0 test_device_state
+        test_comp_corridor test_activelook_mode0 test_mode0_golden \
+        test_activelook_client test_config test_device_state
 
 all: $(TESTS)
 
@@ -98,6 +99,57 @@ test_activelook_mode0: test_activelook_mode0.c ../FlySight/activelook_mode0.c \
 	   build_al_mode0/test_activelook_mode0.c build_al_mode0/activelook_mode0.c \
 	   $(MODE0_PURE) -lm
 
+# The same renderer against a recording of what HUD 0.0.48 sent. HUD_VERSION is
+# pinned because the status line prints it; see test_mode0_golden.c. The _dump
+# target writes a new recording and is not part of the run.
+GOLDEN_FLAGS = -DHUD_VERSION='"golden"' -I../FlySight
+GOLDEN_SRC   = build_mode0_golden/test_mode0_golden.c build_mode0_golden/activelook_mode0.c
+
+test_mode0_golden mode0_golden_dump: test_mode0_golden.c fixtures/mode0_golden.h \
+                       ../FlySight/activelook_mode0.c \
+                       ../FlySight/activelook_mode0.h $(MODE0_PURE) $(MODE0_MOCKS)
+	rm -rf build_mode0_golden && mkdir -p build_mode0_golden/fixtures
+	cp test_mode0_golden.c ../FlySight/activelook_mode0.c $(MODE0_MOCKS) build_mode0_golden/
+	cp fixtures/mode0_golden.h build_mode0_golden/fixtures/
+	$(CC) $(CFLAGS) $(GOLDEN_FLAGS) $(if $(filter %_dump,$@),-DGOLDEN_DUMP) -o $@ \
+	   $(GOLDEN_SRC) $(MODE0_PURE) -lm
+
+# The real GATT client (activelook_client.c) under the real HUD state machine
+# (activelook.c), with the glasses played by the test. The vendor's event
+# structures are used as they are (-isystem: their warnings are not ours).
+# -Wno-unused-*: two locals and a parameter the client has always carried.
+WPAN_BLE     = ../Middlewares/ST/STM32_WPAN/ble
+CLIENT_MOCKS = al_mock/main.h al_mock/app_common.h al_mock/stm32_seq.h \
+               al_mock/dbg_trace.h al_mock/log.h al_mock/config.h \
+               al_mock/ble_diag.h al_mock/gnss.h \
+               client_mock/ble.h client_mock/tl.h client_mock/app_ble.h
+CLIENT_REAL  = ../STM32_WPAN/App/activelook_client.c ../STM32_WPAN/App/activelook_client.h \
+               ../FlySight/activelook.c ../FlySight/activelook.h ../FlySight/engo_bind.h \
+               ../FlySight/activelook_mode0.h ../FlySight/activelook_proto.c \
+               ../FlySight/activelook_proto.h
+
+test_activelook_client: test_activelook_client.c $(CLIENT_REAL) $(CLIENT_MOCKS)
+	rm -rf build_al_client && mkdir build_al_client
+	cp test_activelook_client.c $(CLIENT_REAL) $(CLIENT_MOCKS) build_al_client/
+	$(CC) $(CFLAGS) -Wno-unused-variable -Wno-unused-parameter \
+	   -isystem $(WPAN_BLE)/core -isystem $(WPAN_BLE)/core/auto \
+	   -isystem $(WPAN_BLE)/core/template -isystem $(WPAN_BLE)/svc/Inc \
+	   -o test_activelook_client build_al_client/test_activelook_client.c \
+	   build_al_client/activelook_client.c build_al_client/activelook.c \
+	   build_al_client/activelook_proto.c
+
+# The CONFIG.TXT parser, over an in-memory file. -Wno-format: upstream prints
+# uint32_t with %08lx, right on the target and wrong on a 64-bit host.
+CONFIG_MOCKS = config_mock/main.h config_mock/app_common.h config_mock/ff.h config_mock/state.h
+
+test_config: test_config.c ../FlySight/config.c ../FlySight/config.h \
+             ../FlySight/hud_layout.c ../FlySight/hud_layout.h $(CONFIG_MOCKS)
+	rm -rf build_config && mkdir build_config
+	cp test_config.c ../FlySight/config.c ../FlySight/config.h ../FlySight/hud_layout.c \
+	   ../FlySight/hud_layout.h $(CONFIG_MOCKS) build_config/
+	$(CC) $(CFLAGS) -Wno-format -o test_config build_config/test_config.c \
+	   build_config/config.c build_config/hud_layout.c
+
 # The Device State control point and its EVENT.CSV trace. Same copy-next-to-
 # mocks trick: device_state.c says #include "main.h"/"custom_stm.h"/"log.h",
 # which would find the CubeMX chain and the real log if compiled in place. The
@@ -136,13 +188,16 @@ run: all
 	@echo "=== test_activelook_adv ==="; ./test_activelook_adv
 	@echo "=== test_activelook_fsm ==="; ./test_activelook_fsm
 	@echo "=== test_activelook_mode0 ==="; ./test_activelook_mode0
+	@echo "=== test_mode0_golden ==="; ./test_mode0_golden
+	@echo "=== test_activelook_client ==="; ./test_activelook_client
+	@echo "=== test_config ===";        ./test_config
 	@echo "=== test_crs ===";           ./test_crs
 	@echo "=== test_device_state ==="; ./test_device_state
 	@echo "=== test_flysight_ble ==="; $(PYTHON) test_flysight_ble.py
 	@echo "=== test_flysight_app ==="; $(PYTHON) test_flysight_app.py
 
 clean:
-	rm -f $(TESTS)
-	rm -rf build_engo_bind build_al_fsm build_al_mode0 build_crs build_device_state $(addsuffix .dSYM,$(TESTS)) __pycache__
+	rm -f $(TESTS) mode0_golden_dump
+	rm -rf build_engo_bind build_al_fsm build_al_mode0 build_mode0_golden build_al_client build_config build_crs build_device_state $(addsuffix .dSYM,$(TESTS)) __pycache__
 
 .PHONY: all run clean

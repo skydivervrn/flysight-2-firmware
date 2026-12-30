@@ -31,6 +31,7 @@
 #include "ble.h"
 #include "tl.h"
 #include "app_ble.h"
+#include <stdio.h>
 #include <string.h>
 
 #ifndef UNPACK_2_BYTE_PARAMETER
@@ -107,6 +108,45 @@ typedef enum {
     SERVICE_BATTERY
 } WhichService_t;
 
+/* What display do these glasses have? Asked by reading the Hardware Revision
+ * String (0x2A27) of the Device Information service.
+ *
+ * NOT part of the discovery chain above, on purpose. A step in that chain that
+ * goes unanswered runs into the 10 s discovery watchdog, which drops the link:
+ * glasses that would not name their display would then have no HUD at all. So
+ * the question is put only once the link is ready and frames are flowing
+ * (FS_ActiveLook_Client_PollDisplay, from the HUD tick), and nothing waits for
+ * the answer. And only if the layout has a colour in it
+ * (FS_ActiveLook_Client_WantDisplay). Until it comes, and if it never does, the display is not colour
+ * and the HUD is the one it has always been.
+ *
+ * It takes two procedures — the service's characteristics, then the value —
+ * rather than one "read using characteristic UUID", because these two answer
+ * through events this client already lives on, while that one answers through
+ * an event nothing here has ever been seen to receive. */
+typedef enum {
+    DISP_NONE = 0,      /* nobody wants to know: ask nothing, log nothing */
+    DISP_WANT_CHARS,    /* to do: list the service's characteristics     */
+    DISP_GET_CHARS,     /* asked                                         */
+    DISP_WANT_VALUE,    /* to do: read the string                        */
+    DISP_GET_VALUE,     /* asked                                         */
+    DISP_DONE           /* settled for this connection, one way or other */
+} DisplayQuery_t;
+
+/* A step that has not come through for this long is given up. Longer than the
+ * link's supervision timeout, so a link that has died under the question is
+ * seen as a lost link and not as glasses that refuse to answer. */
+#define DISP_STEP_TIMEOUT_MS  10000u
+
+/* An ATT request nobody answers closes the GATT channel after 30 s, and the
+ * write-fail watchdog then reconnects. Harmless once; asked again on every
+ * link, it would drop the HUD every half minute. So glasses that let the
+ * question hang are not asked again until ACTIVE is next entered. A link that
+ * merely dropped mid-question gets one more chance: that is what glasses
+ * switched off at the wrong moment look like. */
+#define DISP_MAX_STRIKES  2u
+static uint8_t s_dispStrikes;   /* outlives the link, unlike g_ctx */
+
 typedef struct
 {
     uint16_t connHandle;
@@ -164,6 +204,22 @@ typedef struct
     /* Track which handle we requested to read, so we know how to interpret the response. */
     uint16_t currentReadHandle;
 
+    /* Display query, see DisplayQuery_t. All of it dies with the link. */
+    uint8_t  disServiceFound;       /* Device Information service (0x180A) */
+    uint16_t disServiceStartHandle;
+    uint16_t disServiceEndHandle;
+    uint16_t hwRevHandle;           /* value handle of 0x2A27, 0 = not found */
+    DisplayQuery_t dispState;
+    uint8_t  cccdWriteBusy;         /* the FSM's battery CCCD write is running */
+    uint8_t  dispBusy;              /* a procedure of ours is running          */
+    uint8_t  dispTimed;             /* dispSinceTick is valid for this step    */
+    uint32_t dispSinceTick;
+    uint8_t  dispGotValue;
+    uint8_t  dispColor;             /* the answer: 1 = colour display          */
+    uint8_t  dispLogOwed;           /* dispLine not in EVENT.CSV yet           */
+    char     dispHw[32];
+    char     dispLine[64];
+
     /* Callback interface if set */
     const FS_ActiveLook_ClientCb_t *cb;
 } FS_ActiveLook_Client_Context_t;
@@ -203,6 +259,109 @@ static void FS_ActiveLook_Client_SetupFlowControlFailed(uint8_t error)
     FS_ActiveLook_Client_ForceDisconnect();
 }
 
+/* Settle the question for this connection. The line is kept and written from
+ * the tick (PollDisplay): the async event log has two slots, and this one line
+ * per connection is how anyone finds out what the glasses answered. */
+static void Display_Settle(const char *why, uint8_t code)
+{
+    g_ctx.dispState   = DISP_DONE;
+    g_ctx.dispColor   = 0;
+    g_ctx.dispLogOwed = 1;
+
+    if (why == NULL)
+    {
+        g_ctx.dispColor = AL_HwRevisionIsColor(g_ctx.dispHw) ? 1 : 0;
+        snprintf(g_ctx.dispLine, sizeof(g_ctx.dispLine),
+                 "ENGO display: '%s' colour=%u",
+                 g_ctx.dispHw, (unsigned)g_ctx.dispColor);
+    }
+    else if (code != 0)
+        snprintf(g_ctx.dispLine, sizeof(g_ctx.dispLine),
+                 "ENGO display: unknown (%s 0x%02X) colour=0", why, (unsigned)code);
+    else
+        snprintf(g_ctx.dispLine, sizeof(g_ctx.dispLine),
+                 "ENGO display: unknown (%s) colour=0", why);
+}
+
+static void Display_Next(DisplayQuery_t state)
+{
+    g_ctx.dispState = state;
+    g_ctx.dispTimed = 0;
+}
+
+/* A GATT procedure finished on a link that is past its setup. There is one at a
+ * time per connection, and only two parties start any: the FSM's battery CCCD
+ * write and the display query, which waits for that write to be out of the way. */
+static void Display_OnProcComplete(uint8_t error)
+{
+    if (g_ctx.cccdWriteBusy)
+    {
+        g_ctx.cccdWriteBusy = 0;
+        return;
+    }
+    if (!g_ctx.dispBusy) return;
+    g_ctx.dispBusy = 0;
+
+    if (g_ctx.dispState == DISP_GET_CHARS)
+    {
+        if (error != BLE_STATUS_SUCCESS)
+            Display_Settle("discovery error", error);
+        else if (g_ctx.hwRevHandle == 0)
+            Display_Settle("no hardware string", 0);
+        else
+            Display_Next(DISP_WANT_VALUE);
+    }
+    else if (g_ctx.dispState == DISP_GET_VALUE)
+    {
+        if (error != BLE_STATUS_SUCCESS)
+        {
+            Display_Settle("read error", error);
+            return;
+        }
+        s_dispStrikes = 0;
+        if (!g_ctx.dispGotValue || g_ctx.dispHw[0] == '\0')
+            Display_Settle("empty string", 0);
+        else
+            Display_Settle(NULL, 0);
+    }
+    /* else: an answer to a step already given up. The line in the log says
+     * "unknown", so the display stays what the line says it is. */
+}
+
+/* Characteristic declarations of the Device Information service. */
+static void Display_OnChars(const aci_att_read_by_type_resp_event_rp0 *pr)
+{
+    const uint8_t len = pr->Handle_Value_Pair_Length;
+
+    /* handle(2) properties(1) value handle(2) 16-bit UUID(2). A response of
+     * 128-bit characteristics has nothing for us. */
+    if (len != 7) return;
+
+    for (uint16_t i = 0; i + len <= pr->Data_Length; i += len)
+    {
+        const uint8_t *decl = &pr->Handle_Value_Pair_Data[i];
+        if (UNPACK_2_BYTE_PARAMETER(&decl[5]) == HARDWARE_REVISION_UUID)
+            g_ctx.hwRevHandle = UNPACK_2_BYTE_PARAMETER(&decl[3]);
+    }
+}
+
+static void Display_OnValue(const aci_att_read_resp_event_rp0 *pRead)
+{
+    uint8_t n = 0;
+
+    /* It goes into a log line and nowhere else, so whatever is not plain text
+     * is made visible rather than trusted. */
+    while (n < pRead->Event_Data_Length && n < sizeof(g_ctx.dispHw) - 1
+           && pRead->Attribute_Value[n] != '\0')
+    {
+        const uint8_t c = pRead->Attribute_Value[n];
+        g_ctx.dispHw[n] = (c >= 0x20 && c <= 0x7E) ? (char)c : '?';
+        n++;
+    }
+    g_ctx.dispHw[n]    = '\0';
+    g_ctx.dispGotValue = 1;
+}
+
 /******************************************************************************
  * Initialize
  ******************************************************************************/
@@ -221,6 +380,10 @@ void FS_ActiveLook_Client_Init(void)
 void FS_ActiveLook_Client_RegisterCb(const FS_ActiveLook_ClientCb_t *cb)
 {
     g_ctx.cb = cb;
+
+    /* Registered once per ACTIVE entry: a new session may ask the glasses about
+     * their display again, whatever happened in the last one. */
+    s_dispStrikes = 0;
 }
 
 /******************************************************************************
@@ -269,6 +432,19 @@ void FS_ActiveLook_Client_StartDiscovery(uint16_t connectionHandle)
     g_ctx.negotiatedMTU         = 23;  /* reset to default; updated on MTU resp */
 
     g_ctx.whichService = SERVICE_NONE;
+
+    g_ctx.disServiceFound       = 0;
+    g_ctx.disServiceStartHandle = 0;
+    g_ctx.disServiceEndHandle   = 0;
+    g_ctx.hwRevHandle           = 0;
+    g_ctx.dispState             = DISP_NONE;
+    g_ctx.cccdWriteBusy         = 0;
+    g_ctx.dispBusy              = 0;
+    g_ctx.dispTimed             = 0;
+    g_ctx.dispGotValue          = 0;
+    g_ctx.dispColor             = 0;
+    g_ctx.dispLogOwed           = 0;
+    g_ctx.dispHw[0]             = '\0';
 
     /* Step 1: request a bigger ATT MTU from the peripheral */
     tBleStatus s = aci_gatt_exchange_config(connectionHandle);
@@ -329,9 +505,15 @@ void FS_ActiveLook_Client_EventHandler(void *p_blecore_evt, uint8_t hci_event_ev
 
             /* Ignore late completions after a failure has already initiated
              * disconnect. Otherwise one failed procedure can produce multiple
-             * EVENT.CSV entries while the termination command is in flight. */
+             * EVENT.CSV entries while the termination command is in flight.
+             * On a link that IS up this is one of the procedures started after
+             * the setup, and none of those may touch the discovery states. */
             if (g_ctx.discState == DISC_STATE_IDLE)
+            {
+                if (g_ctx.linkUp)
+                    Display_OnProcComplete(pc->Error_Code);
                 break;
+            }
 
             /* Only a successful procedure may advance discovery. Keep the
              * existing, more specific CB9 diagnostic for the required
@@ -756,6 +938,14 @@ void FS_ActiveLook_Client_EventHandler(void *p_blecore_evt, uint8_t hci_event_ev
                             g_ctx.batteryServiceStartHandle = startHdl;
                             g_ctx.batteryServiceEndHandle   = endHdl;
                         }
+                        else if (short_uuid == DEVICE_INFORMATION_SERVICE_UUID)
+                        {
+                            /* Only noted: this list is fetched anyway. Used
+                             * after the link is up, see DisplayQuery_t. */
+                            g_ctx.disServiceFound       = 1;
+                            g_ctx.disServiceStartHandle = startHdl;
+                            g_ctx.disServiceEndHandle   = endHdl;
+                        }
                     }
 
                     idx += pr->Attribute_Data_Length;
@@ -769,6 +959,15 @@ void FS_ActiveLook_Client_EventHandler(void *p_blecore_evt, uint8_t hci_event_ev
          *********************************************************************/
         case ACI_ATT_READ_BY_TYPE_RESP_VSEVT_CODE:
         {
+            if (g_ctx.dispState == DISP_GET_CHARS)
+            {
+                aci_att_read_by_type_resp_event_rp0 *pr =
+                    (aci_att_read_by_type_resp_event_rp0*) blecore_evt->data;
+                if (pr->Connection_Handle == g_ctx.connHandle)
+                    Display_OnChars(pr);
+                break;
+            }
+
             if (g_ctx.discState == DISC_STATE_CHAR_IN_PROGRESS)
             {
                 aci_att_read_by_type_resp_event_rp0 *pr =
@@ -968,6 +1167,17 @@ void FS_ActiveLook_Client_EventHandler(void *p_blecore_evt, uint8_t hci_event_ev
             /* Check if it's our connection */
             if (pRead->Connection_Handle == g_ctx.connHandle)
             {
+                /* Once the link is up the only read there can be is the display
+                 * query's. It must not reach the battery branch below: with no
+                 * read queued and no battery service both handles there are 0,
+                 * and the first letter of the string would become a charge. */
+                if (g_ctx.linkUp)
+                {
+                    if (g_ctx.dispState == DISP_GET_VALUE)
+                        Display_OnValue(pRead);
+                    break;
+                }
+
                 /* If we had queued up a read to batteryCharHandle, interpret it now */
                 if (g_ctx.currentReadHandle == g_ctx.batteryCharHandle)
                 {
@@ -985,9 +1195,116 @@ void FS_ActiveLook_Client_EventHandler(void *p_blecore_evt, uint8_t hci_event_ev
         }
         break;
 
+        case ACI_GATT_PROC_TIMEOUT_VSEVT_CODE:
+        {
+            /* 30 s without an answer: the stack has closed the GATT channel.
+             * The write-fail watchdog reconnects, as it would after any other
+             * procedure; here it only matters not to ask again. */
+            aci_gatt_proc_timeout_event_rp0 *pt =
+                (aci_gatt_proc_timeout_event_rp0*) blecore_evt->data;
+
+            if (pt->Connection_Handle == g_ctx.connHandle && g_ctx.dispBusy)
+            {
+                g_ctx.dispBusy = 0;
+                s_dispStrikes  = DISP_MAX_STRIKES;
+                if (g_ctx.dispState != DISP_DONE)
+                    Display_Settle("GATT timeout", 0);
+            }
+        }
+        break;
+
         default:
             break;
     }
+}
+
+/******************************************************************************
+ * Display query (see DisplayQuery_t)
+ ******************************************************************************/
+void FS_ActiveLook_Client_WantDisplay(void)
+{
+    if (g_ctx.linkUp && g_ctx.dispState == DISP_NONE)
+        Display_Next(DISP_WANT_CHARS);   /* asked later, by the HUD tick */
+}
+
+void FS_ActiveLook_Client_PollDisplay(void)
+{
+    if (g_ctx.dispLogOwed && FS_Log_EventSlotFree())
+    {
+        g_ctx.dispLogOwed = 0;
+        FS_Log_WriteEventAsync("%s", g_ctx.dispLine);
+    }
+
+    if (g_ctx.dispState == DISP_NONE || g_ctx.dispState == DISP_DONE)
+        return;
+    if (g_ctx.terminating || g_ctx.terminateRefused)
+        return;   /* this link is on its way out */
+
+    if (g_ctx.dispState == DISP_WANT_CHARS)
+    {
+        if (s_dispStrikes >= DISP_MAX_STRIKES)
+        {
+            Display_Settle("not asked, no answer before", 0);
+            return;
+        }
+        if (!g_ctx.disServiceFound)
+        {
+            Display_Settle("no device info service", 0);
+            return;
+        }
+    }
+
+    if (!g_ctx.dispTimed)
+    {
+        g_ctx.dispTimed     = 1;
+        g_ctx.dispSinceTick = HAL_GetTick();
+    }
+    else if (HAL_GetTick() - g_ctx.dispSinceTick >= DISP_STEP_TIMEOUT_MS)
+    {
+        /* dispBusy stays set: the procedure is still open in the stack, and
+         * its completion must not be taken for anything else's. */
+        if (g_ctx.dispBusy)
+        {
+            s_dispStrikes = DISP_MAX_STRIKES;
+            Display_Settle("no answer", 0);
+        }
+        else
+            Display_Settle("could not ask", 0);
+        return;
+    }
+
+    /* One procedure at a time per connection: wait out the battery CCCD write
+     * the FSM issues at link-up, and our own. */
+    if (g_ctx.cccdWriteBusy || g_ctx.dispBusy)
+        return;
+
+    /* A refused command (busy, no buffers) is simply tried again on the next
+     * tick, until the step's time is up. */
+    if (g_ctx.dispState == DISP_WANT_CHARS)
+    {
+        if (aci_gatt_disc_all_char_of_service(g_ctx.connHandle,
+                                              g_ctx.disServiceStartHandle,
+                                              g_ctx.disServiceEndHandle)
+            == BLE_STATUS_SUCCESS)
+        {
+            g_ctx.dispBusy = 1;
+            Display_Next(DISP_GET_CHARS);
+        }
+    }
+    else if (g_ctx.dispState == DISP_WANT_VALUE)
+    {
+        if (aci_gatt_read_char_value(g_ctx.connHandle, g_ctx.hwRevHandle)
+            == BLE_STATUS_SUCCESS)
+        {
+            g_ctx.dispBusy = 1;
+            Display_Next(DISP_GET_VALUE);
+        }
+    }
+}
+
+bool FS_ActiveLook_Client_IsColorDisplay(void)
+{
+    return g_ctx.linkUp && g_ctx.dispColor;
 }
 
 /******************************************************************************
@@ -1150,6 +1467,10 @@ tBleStatus FS_ActiveLook_Client_EnableBatteryNotifications(void)
     if (s == BLE_STATUS_SUCCESS)
     {
         APP_DBG_MSG("ActiveLook_Client: Battery notifications enabled.\n");
+        /* The setup chain tracks its own writes; this is the FSM's, issued as
+         * the link comes up. The display query has to let it finish. */
+        if (g_ctx.linkUp)
+            g_ctx.cccdWriteBusy = 1;
     }
     else
     {
@@ -1175,6 +1496,14 @@ void FS_ActiveLook_Client_OnDisconnect(void)
                    (unsigned) g_ctx.connHandle,
                    (unsigned) g_ctx.discState,
                    (unsigned) g_ctx.linkUp);
+
+    /* The link went while the glasses still owed an answer. */
+    if (g_ctx.dispBusy && s_dispStrikes < DISP_MAX_STRIKES)
+        s_dispStrikes++;
+    if (g_ctx.dispState != DISP_NONE && g_ctx.dispState != DISP_DONE)
+        Display_Settle("link lost", 0);
+    if (g_ctx.dispLogOwed)
+        FS_Log_WriteEventAsync("%s", g_ctx.dispLine);
 
     /* Preserve the callback pointer so it survives re-connection. */
     const FS_ActiveLook_ClientCb_t *savedCb = g_ctx.cb;

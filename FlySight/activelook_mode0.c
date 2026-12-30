@@ -54,7 +54,7 @@
  * Then the string on the glasses says exactly which build is running — the
  * whole point of this marker (Firmware_Ver in flysight.txt is unreliable). */
 #ifndef HUD_VERSION
-#define HUD_VERSION "0.0.48"
+#define HUD_VERSION "0.0.49"
 #endif
 
 /* Fonts VERIFIED on ENGO 3 (this unit) via Mac BLE bench 2026-07-20 — fontList
@@ -402,6 +402,13 @@ static uint8_t s_lastArrowHas[FS_HUD_MAX_ELEMENTS];
  * when nothing about the flight has changed at all. */
 static uint32_t s_lastComp[FS_HUD_MAX_ELEMENTS];
 
+/* The colour each element was last drawn in. The layout's own colours never
+ * change while the HUD runs, but whether they APPLY does: the glasses answer
+ * what display they have a moment after the first frames are already out, and a
+ * reading that happens to be standing still would otherwise keep its default
+ * look until it moved. */
+static uint8_t s_lastColor[FS_HUD_MAX_ELEMENTS];
+
 static uint32_t CompSig(const FS_CompInd_t *c, uint8_t is_comp, uint8_t side_on)
 {
     return ((uint32_t)is_comp)
@@ -462,10 +469,13 @@ static uint8_t s_hdrDivider;
  * built per frame — see where compTaken is set in Mode0_Update — so the most
  * expensive layout is seven navigation arrows (five apiece: a frame, three lines
  * and the distance caption) and one corridor. A text element costs two, value
- * plus unit. The grey-level command is one of the +4 outside the loop, alongside
- * the hold, the clear and the flush. */
-#define AL_FRAME_WORST_PKTS  ((FS_HUD_MAX_ELEMENTS - 1) * 5 + FS_COMP_MAX_SHAPES + 4)
-#define AL_FRAME_MAX_PKTS    56
+ * plus unit. On top of that each element that draws shapes may need its own pen
+ * command (AL_FrameUsePen), because each may have its own colour: hence 6 and
+ * the +1. The +3 is the hold, the clear and the flush. Without colours there is
+ * one pen command per frame at most, as there always was. */
+#define AL_FRAME_WORST_PKTS  ((FS_HUD_MAX_ELEMENTS - 1) * (5 + 1) \
+                              + (FS_COMP_MAX_SHAPES + 1) + 3)
+#define AL_FRAME_MAX_PKTS    60
 
 #if AL_FRAME_MAX_PKTS < AL_FRAME_WORST_PKTS
 #error "AL_FRAME_MAX_PKTS is smaller than a full HUD frame: the closing holdFlush(FLUSH) would be dropped and the glasses would stay held. Raise it."
@@ -475,6 +485,13 @@ static uint8_t  s_framePkt[AL_FRAME_MAX_PKTS][80];
 static uint16_t s_framePktLen[AL_FRAME_MAX_PKTS];
 static uint8_t  s_frameCount = 0;   /* packets in the current frame            */
 static uint8_t  s_frameIdx   = 0;   /* next packet to send (== count when done)*/
+
+/* The colour the shapes of the frame being built are currently drawn in: a
+ * palette code, FS_HUD_COLOR_DEFAULT for the grey level, or PEN_UNSET before
+ * the first shape. The glasses keep their pen past a clear and past the end of
+ * a frame, so a frame never assumes one it did not set itself. */
+#define AL_PEN_UNSET  0xFFFFu
+static uint16_t s_framePen = AL_PEN_UNSET;
 
 /* One line in EVENT.CSV per boot if a frame ever fills up anyway. The #error
  * above says it cannot happen; if the layout ever outgrows the cap regardless,
@@ -500,6 +517,7 @@ static void AL_FrameReset(void)
 {
     s_frameCount = 0;
     s_frameIdx   = 0;
+    s_framePen   = AL_PEN_UNSET;
 }
 
 /* Append a holdFlush command (AL_HOLD=0x00 or AL_FLUSH=0x01) to the frame. */
@@ -520,13 +538,21 @@ static void AL_FrameAddClear(void)
     if (plen) { s_framePktLen[s_frameCount] = (uint16_t)plen; s_frameCount++; }
 }
 
-/* Append a txt (0x37) draw to the frame. VERIFIED on ENGO 3 (v8 probe):
- * rotation must be 4; X is mirrored (large x = viewer-left); colour 15. */
-static void AL_FrameAddText(int16_t x, int16_t y, uint8_t font, const char *str)
+/* Append a text draw to the frame. VERIFIED on ENGO 3 (v8 probe): rotation
+ * must be 4; X is mirrored (large x = viewer-left); grey level 15.
+ *
+ * FS_HUD_COLOR_DEFAULT keeps the grey command, txt (0x37), on colour glasses
+ * too, rather than some palette code that ought to look the same: that way the
+ * default is the picture everybody already has, whatever a colour panel makes
+ * of grey 15. Any other value is a palette code and goes out as txtColor
+ * (0x3E); the caller has made sure the display can take it. */
+static void AL_FrameAddText(int16_t x, int16_t y, uint8_t font, uint8_t color,
+                            const char *str)
 {
     if (AL_FrameFull()) return;
-    size_t plen = AL_BuildText(s_framePkt[s_frameCount], 80,
-                               x, y, 4, font, 15, str);
+    size_t plen = (color == FS_HUD_COLOR_DEFAULT)
+        ? AL_BuildText(s_framePkt[s_frameCount], 80, x, y, 4, font, 15, str)
+        : AL_BuildTextRG(s_framePkt[s_frameCount], 80, x, y, 4, font, color, str);
     if (plen) { s_framePktLen[s_frameCount] = (uint16_t)plen; s_frameCount++; }
 }
 
@@ -540,6 +566,23 @@ static void AL_FrameAddColor(uint8_t grey)
     size_t plen = AL_BuildFrame(s_framePkt[s_frameCount], 80,
                                 AL_CMD_COLOR, &grey, 1);
     if (plen) { s_framePktLen[s_frameCount] = (uint16_t)plen; s_frameCount++; }
+}
+
+/* Make sure the shapes that follow are drawn in `color`: one pen command before
+ * the first shape of the frame, and another only when the colour changes. With
+ * no colours in the layout that is the single 0x30 15 the frame always had. */
+static void AL_FrameUsePen(uint8_t color)
+{
+    if (s_framePen == color) return;
+
+    if (color == FS_HUD_COLOR_DEFAULT) {
+        AL_FrameAddColor(15);
+    } else {
+        if (AL_FrameFull()) return;
+        size_t plen = AL_BuildPenRG(s_framePkt[s_frameCount], 80, color);
+        if (plen) { s_framePktLen[s_frameCount] = (uint16_t)plen; s_frameCount++; }
+    }
+    s_framePen = color;
 }
 
 /* Append a line (0x32) or rect (0x33) draw to the frame. */
@@ -702,11 +745,21 @@ void FS_ActiveLook_Mode0_Init(void)
         s_lastArrowDeg[i] = 0;
         s_lastArrowHas[i] = 0;
         s_lastComp[i]     = 0;
+        s_lastColor[i]    = FS_HUD_COLOR_DEFAULT;
     }
     battLevels[0] = '\0';   /* status snapshot: rebuild on the next tick */
     s_hdrDivider  = 0;
     s_blinkTick   = 0;
     AL_FrameReset();        /* discard any frame left over from a dropped link */
+}
+
+bool FS_ActiveLook_Mode0_WantsColor(void)
+{
+    for (int i = 0; i < s_layout.count; i++)
+        if (s_layout.el[i].field != FS_HUD_FIELD_NONE &&
+            s_layout.el[i].color != FS_HUD_COLOR_DEFAULT)
+            return true;
+    return false;
 }
 
 /**
@@ -970,12 +1023,22 @@ void FS_ActiveLook_Mode0_Update(void)
         qty[i] = entry->qty;
     }
 
+    /* The colour each element is drawn in on THESE glasses. Everything below
+     * looks only here and never at the layout's own value, so on a grey display
+     * — or one that has not said what it is — no colour command can be built. */
+    uint8_t color[FS_HUD_MAX_ELEMENTS];
+    const bool colorDisplay = FS_ActiveLook_Client_IsColorDisplay();
+    for (int i = 0; i < FS_HUD_MAX_ELEMENTS; i++)
+        color[i] = (colorDisplay && i < s_layout.count) ? s_layout.el[i].color
+                                                        : FS_HUD_COLOR_DEFAULT;
+
     /* --- Change detection: skip the BLE write if nothing changed --- */
     bool changed = false;
     for (int i = 0; i < s_layout.count; i++) {
         if (strcmp(text[i], s_lastText[i]) != 0 ||
             arrowDeg[i] != s_lastArrowDeg[i] ||
             arrowHas[i] != s_lastArrowHas[i] ||
+            color[i] != s_lastColor[i] ||
             CompSig(&comp[i], compEl[i], compOn[i]) != s_lastComp[i]) {
             changed = true;
             break;
@@ -993,6 +1056,7 @@ void FS_ActiveLook_Mode0_Update(void)
         s_lastText[i][AL_MODE0_MAX_TEXT - 1] = '\0';
         s_lastArrowDeg[i] = arrowDeg[i];
         s_lastArrowHas[i] = arrowHas[i];
+        s_lastColor[i]    = color[i];
         s_lastComp[i]     = CompSig(&comp[i], compEl[i], compOn[i]);
     }
 
@@ -1007,7 +1071,6 @@ void FS_ActiveLook_Mode0_Update(void)
     AL_FrameReset();
     AL_FrameAddHoldFlush(AL_HOLD);
     AL_FrameAddClear();
-    bool greySent = false;
     for (int i = 0; i < s_layout.count; i++) {
         int16_t x, y;
         if (!FS_HudLayout_Place(&s_layout, (uint8_t)i, &x, &y))
@@ -1039,7 +1102,7 @@ void FS_ActiveLook_Mode0_Update(void)
 
             if (FS_CompCorridor_Build(laneX, y, size, FS_HUD_PANEL_W,
                                       &comp[i], compOn[i], &lane)) {
-                if (!greySent) { AL_FrameAddColor(15); greySent = true; }
+                AL_FrameUsePen(color[i]);
                 for (uint8_t s = 0; s < lane.count; s++)
                     AL_FrameAddShape(lane.shape[s].solid ? AL_CMD_RECTF
                                                          : AL_CMD_LINE,
@@ -1059,7 +1122,7 @@ void FS_ActiveLook_Mode0_Update(void)
             FS_NavArrow_t arrow;
             if (FS_NavArrow_Build(x, y, size, arrowHas[i],
                                   (float)arrowDeg[i], &arrow)) {
-                if (!greySent) { AL_FrameAddColor(15); greySent = true; }
+                AL_FrameUsePen(color[i]);
                 AL_FrameAddShape(AL_CMD_RECT, arrow.box_x0, arrow.box_y0,
                                  arrow.box_x1, arrow.box_y1);
                 for (uint8_t s = 0; s < arrow.seg_count; s++)
@@ -1080,7 +1143,7 @@ void FS_ActiveLook_Mode0_Update(void)
                     int32_t wslack = (int32_t)size - (int32_t)wadv;
                     if (wslack < 0) wslack = 0;
                     AL_FrameAddText((int16_t)(x - wslack / 2), y,
-                                    s_layout.el[i].font,
+                                    s_layout.el[i].font, color[i],
                                     FS_NAV_ARROW_WARN_GLYPH);
                 }
             }
@@ -1096,11 +1159,11 @@ void FS_ActiveLook_Mode0_Update(void)
 
             AL_FrameAddText((int16_t)(x - slack / 2),
                             (int16_t)(y - size - FS_HUD_UNIT_GAP),
-                            FS_HUD_UNIT_FONT, text[i]);
+                            FS_HUD_UNIT_FONT, color[i], text[i]);
             continue;
         }
 
-        AL_FrameAddText(x, y, s_layout.el[i].font, text[i]);
+        AL_FrameAddText(x, y, s_layout.el[i].font, color[i], text[i]);
 
         /* AL_Unit_Show: the unit as its own draw, in the smallest font, sitting
          * one gap past the width RESERVED for the value (not past the width of
@@ -1110,7 +1173,7 @@ void FS_ActiveLook_Mode0_Update(void)
          * v0.0.18 sent. */
         FS_HudUnitDraw_t u;
         if (FS_HudLayout_UnitDraw(&s_layout.el[i], qty[i], x, y, &u))
-            AL_FrameAddText(u.x, u.y, u.font, u.text);
+            AL_FrameAddText(u.x, u.y, u.font, color[i], u.text);
     }
     AL_FrameAddHoldFlush(AL_FLUSH);
     FS_ActiveLook_Mode0_DrainFrame();

@@ -98,6 +98,43 @@ static void test_build_text(void)
     CHECK(AL_BuildText(small, sizeof(small), 0, 0, 4, 1, 15, "toolong") == 0);
 }
 
+/* The colour twins of txt and of the grey level. */
+static void test_build_color(void)
+{
+    uint8_t out[40], grey[40];
+
+    size_t n = AL_BuildTextRG(out, sizeof(out), 261, 213, 4, 1, 0xC3, "Hi");
+    const uint8_t want[15] = { 0xFF, 0x3E, 0x00, 15, 0x01, 0x05, 0x00, 0xD5,
+                               4, 1, 0xC3, 'H', 'i', 0x00, 0xAA };
+    CHECK(n == sizeof(want));
+    CHECK(memcmp(out, want, sizeof(want)) == 0);
+
+    /* Everything but the opcode and the colour byte is txt's own layout. */
+    CHECK(AL_BuildText(grey, sizeof(grey), 261, 213, 4, 1, 0xC3, "Hi") == n);
+    grey[1] = 0x3E;
+    CHECK(memcmp(out, grey, n) == 0);
+
+    CHECK(AL_BuildTextRG(out, 8, 0, 0, 4, 1, 0xC3, "toolong") == 0);
+    CHECK(AL_BuildTextRG(out, sizeof(out), 0, 0, 4, 1, 0xC3, NULL) == 13);
+
+    n = AL_BuildPenRG(out, sizeof(out), 0x3C);
+    const uint8_t pen[6] = { 0xFF, 0x3D, 0x00, 6, 0x3C, 0xAA };
+    CHECK(n == sizeof(pen));
+    CHECK(memcmp(out, pen, sizeof(pen)) == 0);
+    CHECK(AL_BuildPenRG(out, 5, 0x3C) == 0);
+}
+
+/* Colour only when the glasses say so in as many words. */
+static void test_hw_revision(void)
+{
+    CHECK(AL_HwRevisionIsColor("ALK03-MDP08ACRG") == true);
+    CHECK(AL_HwRevisionIsColor("ALK02-MDP05xxx")  == false);
+    CHECK(AL_HwRevisionIsColor("ALK04-MDP09xxx")  == false);  /* unknown */
+    CHECK(AL_HwRevisionIsColor("ALK03-MDP0")      == false);  /* cut off */
+    CHECK(AL_HwRevisionIsColor("")                == false);
+    CHECK(AL_HwRevisionIsColor(NULL)              == false);
+}
+
 static void test_build_shape(void)
 {
     uint8_t out[20];
@@ -417,6 +454,8 @@ int main(void)
     test_flow_gate();
     test_build_text();
     test_build_shape();
+    test_build_color();
+    test_hw_revision();
     test_battery_pct();
     test_unit_table_legacy();
     test_unit_table_named();

@@ -22,16 +22,16 @@
 
 /* The four data slots, in the order the HUD has drawn them since v0.0.11.
  * Fonts: 3 = 64 px (the two speeds, side by side), 4 = 75 px (GR and Alt).
- * Trailing 0 = show_units off. These positions were approved on hardware with
- * bare numbers only; whether a suffix — even the 24 px one v0.0.19 draws —
+ * The 0 before the colour = show_units off. These positions were approved on
+ * hardware with bare numbers only; whether a suffix — even the 24 px one v0.0.19 draws —
  * still fits between HSpd (x=268) and VSpd (x=134) has NOT been measured
  * through the glasses, so the default does not risk it. */
 static const FS_HudElement_t s_defaultSlots[FS_HUD_DEFAULT_SLOTS] =
 {
-	{ FS_HUD_FIELD_HSPEED,   268, 208, 3, FS_HUD_UNITS_METRIC, 0, 0 },
-	{ FS_HUD_FIELD_VSPEED,   134, 208, 3, FS_HUD_UNITS_METRIC, 0, 0 },
-	{ FS_HUD_FIELD_GLIDE,    250, 147, 4, FS_HUD_UNITS_METRIC, 2, 0 },
-	{ FS_HUD_FIELD_BARO_ALT, 250,  73, 4, FS_HUD_UNITS_METRIC, 0, 0 },
+	{ FS_HUD_FIELD_HSPEED,   268, 208, 3, FS_HUD_UNITS_METRIC, 0, 0, FS_HUD_COLOR_DEFAULT },
+	{ FS_HUD_FIELD_VSPEED,   134, 208, 3, FS_HUD_UNITS_METRIC, 0, 0, FS_HUD_COLOR_DEFAULT },
+	{ FS_HUD_FIELD_GLIDE,    250, 147, 4, FS_HUD_UNITS_METRIC, 2, 0, FS_HUD_COLOR_DEFAULT },
+	{ FS_HUD_FIELD_BARO_ALT, 250,  73, 4, FS_HUD_UNITS_METRIC, 0, 0, FS_HUD_COLOR_DEFAULT },
 };
 
 static int16_t clamp16(int16_t v, int16_t lo, int16_t hi)
@@ -54,6 +54,7 @@ void FS_HudLayout_Default(FS_HudLayout_t *out)
 	out->el[0].units      = FS_HUD_UNITS_METRIC;
 	out->el[0].decimals   = 0;
 	out->el[0].show_units = 0;
+	out->el[0].color      = FS_HUD_COLOR_DEFAULT;
 
 	/* The clock (v0.0.46), at exactly the status line's spot and font. The
 	 * two never draw together — FS_HudLayout_FieldVisible shows 100 only on
@@ -91,6 +92,7 @@ void FS_HudLayout_DefaultSlot(uint8_t slot, uint8_t field, FS_HudElement_t *out)
 		out->units      = FS_HUD_UNITS_METRIC;
 		out->decimals   = 0;
 		out->show_units = 0;
+		out->color      = FS_HUD_COLOR_DEFAULT;
 		return;
 	}
 
@@ -110,6 +112,7 @@ void FS_HudLayout_DefaultSlot(uint8_t slot, uint8_t field, FS_HudElement_t *out)
 		out->units      = FS_HUD_UNITS_METRIC;
 		out->decimals   = 0;
 		out->show_units = 0;
+		out->color      = FS_HUD_COLOR_DEFAULT;
 	}
 }
 

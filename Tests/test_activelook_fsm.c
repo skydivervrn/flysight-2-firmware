@@ -161,6 +161,9 @@ bool     FS_ActiveLook_Client_TerminatePending(void) { return g_terminatePending
 tBleStatus FS_ActiveLook_Client_EnableBatteryNotifications(void) { return BLE_STATUS_SUCCESS; }
 bool     FS_ActiveLook_Client_CanSend(void)        { return g_canSend != 0; }
 uint16_t FS_ActiveLook_Client_GetMTU(void)         { return 247; }
+static int g_displayPolls, g_displayWanted;
+void     FS_ActiveLook_Client_WantDisplay(void)    { g_displayWanted++; }
+void     FS_ActiveLook_Client_PollDisplay(void)    { g_displayPolls++; }
 
 /* ---------------- mode0 mock ---------------- */
 static int  g_mode0Inits, g_mode0Updates, g_mode0Drains;
@@ -169,6 +172,9 @@ static int  g_baroResets;
 
 void FS_ActiveLook_Mode0_Init(void)   { g_mode0Inits++; }
 void FS_ActiveLook_Mode0_Update(void) { g_mode0Updates++; }
+/* Only a layout resolved by Init can tell, so it must not be asked before. */
+static bool g_wantsColor;
+bool FS_ActiveLook_Mode0_WantsColor(void) { CHECK(g_mode0Inits > 0); return g_wantsColor; }
 FS_ActiveLook_SetupStatus_t FS_ActiveLook_Mode0_Setup(void) { return FS_AL_SETUP_DONE; }
 void FS_ActiveLook_Mode0_ResetBaroRef(void) { g_baroResets++; }
 const char *FS_ActiveLook_Mode0_HudVersion(void) { return "test"; }
@@ -228,7 +234,10 @@ int main(void)
 	 * 1. The happy path: discovery -> CLEAR -> READY with the timer armed,
 	 *    and every tick draws a frame.
 	 * ---------------------------------------------------------------- */
+	g_displayPolls = 0;
 	bring_up_link();
+	CHECK(g_displayPolls == 0);      /* nothing is asked before link ready */
+	CHECK(g_displayWanted == 0);     /* no colour: nobody wants to know    */
 	CHECK(g_mode0Inits == 1);
 	CHECK(g_writes == 1);            /* the one-shot clear went out       */
 	CHECK(g_timerArmed == 1);
@@ -238,6 +247,12 @@ int main(void)
 	CHECK(g_mode0Updates == 1);
 	tick();
 	CHECK(g_mode0Updates == 2);
+	CHECK(g_displayPolls == 2);      /* one step of the question per frame */
+
+	g_wantsColor = true;
+	bring_up_link();
+	CHECK(g_displayWanted == 1);     /* a coloured layout does, once       */
+	g_wantsColor = false;
 
 	/* ------------------------------------------------------------------
 	 * 2. FW-H1: STOP asserted. The FSM must keep taking ticks (deferring the

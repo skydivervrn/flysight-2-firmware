@@ -332,6 +332,13 @@ static const char defaultConfig[] =
 		"                 ;   with bare numbers.\n"
 		"                 ;   On 101, 102 and 103 it draws the prefix\n"
 		"                 ;   instead: 80% becomes A:80%.\n"
+		"AL_Color:      0 ; Colour of the whole line, 0 to 255\n"
+		"                 ;   0 = Default. Otherwise a code from the\n"
+		"                 ;   ActiveLook red-green palette, in decimal:\n"
+		"                 ;   195 = greenest, 60 = reddest, 255 = both\n"
+		"                 ;   Glasses with a grey display ignore it.\n"
+		"                 ;   One AL_Color per AL_Line: a repeated one\n"
+		"                 ;   cancels the colour.\n"
 		"AL_X:        268 ; Position, 0 to 303\n"
 		"AL_Y:        208 ; Position, 0 to 255\n"
 		"AL_Font:       3 ; Text size\n"
@@ -501,12 +508,15 @@ FS_Config_Result_t FS_Config_Read(const char *filename)
 	uint8_t flags = 0;
 
 	/* True while the most recent AL_Line was ACCEPTED, i.e. there is an open
-	 * HUD element for AL_Units/AL_Dec/AL_Unit_Show/AL_X/AL_Y/AL_Font to refine.
-	 * Without this, keys under a rejected AL_Line (out-of-range id, or a 9th
+	 * HUD element for AL_Units/AL_Dec/AL_Unit_Show/AL_Color/AL_X/AL_Y/AL_Font
+	 * to refine. Without this, keys under a rejected AL_Line (out-of-range id, or a 9th
 	 * element) would clobber the previous element — and a stray AL_X with no
 	 * AL_Line at all would edit the pre-filled default layout from
 	 * FS_Config_Init. */
 	uint8_t alOpen = 0;
+
+	/* The open element has had an AL_Color already. See where it is parsed. */
+	uint8_t alColorSeen = 0;
 
 	/* "No such file" is the only outcome that earns a default written over the
 	 * top. FR_DISK_ERR, FR_NOT_READY and the rest mean the card could not be
@@ -724,9 +734,10 @@ FS_Config_Result_t FS_Config_Read(const char *filename)
 		}
 
 		/* HUD elements. One AL_Line opens an element; the AL_Units / AL_Dec /
-		 * AL_Unit_Show / AL_X / AL_Y / AL_Font keys that follow refine it, in
-		 * any order, and each may be omitted — an unstated coordinate keeps
-		 * the built-in position for that slot. Same shape as Alarm_* / Sp_*.
+		 * AL_Unit_Show / AL_Color / AL_X / AL_Y / AL_Font keys that follow
+		 * refine it, in any order, and each may be omitted — an unstated
+		 * coordinate keeps the built-in position for that slot. Same shape as
+		 * Alarm_* / Sp_*.
 		 *
 		 * Values are clamped from the RAW long here, before they touch the
 		 * narrow struct fields: assigning first and clamping later would let
@@ -755,6 +766,7 @@ FS_Config_Result_t FS_Config_Read(const char *filename)
 						&config.al_layout.el[config.al_layout.count]);
 				++config.al_layout.count;
 				alOpen = 1;
+				alColorSeen = 0;
 			}
 			else
 			{
@@ -787,6 +799,24 @@ FS_Config_Result_t FS_Config_Read(const char *filename)
 			 * suffix flags with it — is dropped. Every writer of this file we
 			 * know of (the app, and the template below) states coordinates. */
 			if (!strcmp(name, "AL_Unit_Show")) el->show_units = (val == 1) ? 1 : 0;
+
+			/* The element's colour, a palette code. States no position, so it
+			 * leaves al_layout_valid alone like its neighbours above. Out of
+			 * range means the default and is NOT clamped: codes are names, not
+			 * a scale, and 300 turning into 255 would be a colour nobody chose.
+			 *
+			 * A SECOND AL_Color under the same AL_Line cancels the colour, and
+			 * it stays cancelled however many follow. No writer that knows the
+			 * key repeats it. An app from before it does not, and when it
+			 * rewrites a layout it leaves the lines it does not recognise in a
+			 * heap under the last element: "the last one wins" would then
+			 * paint that element in some other one's colour. */
+			if (!strcmp(name, "AL_Color"))
+			{
+				el->color = (!alColorSeen && val >= 0 && val <= 255)
+						? (uint8_t)val : FS_HUD_COLOR_DEFAULT;
+				alColorSeen = 1;
+			}
 
 			/* Any of these three means the file is describing positions, so
 			 * the built-in layout steps aside in favour of the file's. */

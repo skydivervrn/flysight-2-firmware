@@ -35,10 +35,12 @@ bool AL_FlowCanSend(uint8_t last_ctrl_byte, bool link_up)
     return link_up && (last_ctrl_byte == AL_FLOW_OK);
 }
 
-size_t AL_BuildText(uint8_t *out, size_t outcap,
-                    int16_t x, int16_t y,
-                    uint8_t rotation, uint8_t font, uint8_t color,
-                    const char *str)
+/* txt (0x37) and txtColor (0x3E) differ in the opcode and in what the colour
+ * byte means, and in nothing else. */
+static size_t build_text(uint8_t *out, size_t outcap, uint8_t cmd,
+                         int16_t x, int16_t y,
+                         uint8_t rotation, uint8_t font, uint8_t color,
+                         const char *str)
 {
     size_t slen = (str != NULL) ? strlen(str) : 0u;
 
@@ -62,7 +64,33 @@ size_t AL_BuildText(uint8_t *out, size_t outcap,
     }
     data[7 + slen] = 0x00u;   /* ActiveLook requires the string NUL-terminated */
 
-    return AL_BuildFrame(out, outcap, AL_CMD_TXT, data, datalen);
+    return AL_BuildFrame(out, outcap, cmd, data, datalen);
+}
+
+size_t AL_BuildText(uint8_t *out, size_t outcap,
+                    int16_t x, int16_t y,
+                    uint8_t rotation, uint8_t font, uint8_t color,
+                    const char *str)
+{
+    return build_text(out, outcap, AL_CMD_TXT, x, y, rotation, font, color, str);
+}
+
+size_t AL_BuildTextRG(uint8_t *out, size_t outcap,
+                      int16_t x, int16_t y,
+                      uint8_t rotation, uint8_t font, uint8_t rg,
+                      const char *str)
+{
+    return build_text(out, outcap, AL_CMD_RG_TXT, x, y, rotation, font, rg, str);
+}
+
+size_t AL_BuildPenRG(uint8_t *out, size_t outcap, uint8_t rg)
+{
+    return AL_BuildFrame(out, outcap, AL_CMD_RG_PEN, &rg, 1);
+}
+
+bool AL_HwRevisionIsColor(const char *hw)
+{
+    return hw != NULL && strstr(hw, "MDP08") != NULL;
 }
 
 size_t AL_BuildShape(uint8_t *out, size_t outcap, uint8_t cmd,

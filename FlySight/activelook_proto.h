@@ -24,6 +24,11 @@
 #define AL_CMD_RECTF          0x34u  /* filled        */
 #define AL_CMD_TXT            0x37u
 #define AL_CMD_HOLD_FLUSH     0x39u
+/* Colour glasses only. The two above that take a level — AL_CMD_COLOR (0x30),
+ * grey despite its name, and AL_CMD_TXT (0x37) — each have a twin that takes a
+ * red-green palette code instead. RG in the name keeps them apart. */
+#define AL_CMD_RG_PEN         0x3Du  /* like 0x30: applies to later shapes  */
+#define AL_CMD_RG_TXT         0x3Eu  /* like 0x37: carries its own colour   */
 #define AL_CMD_LAYOUT_SAVE    0x60u
 #define AL_CMD_LAYOUT_DISPLAY 0x62u
 #define AL_CMD_PAGE_SAVE      0x80u
@@ -78,6 +83,33 @@ size_t AL_BuildText(uint8_t *out, size_t outcap,
                     int16_t x, int16_t y,
                     uint8_t rotation, uint8_t font, uint8_t color,
                     const char *str);
+
+/*
+ * The same draw in a palette colour: txtColor (0x3E). Identical payload, except
+ * that the colour byte is a red-green code (0..255) and not a grey level.
+ * ONLY for glasses with a colour display.
+ */
+size_t AL_BuildTextRG(uint8_t *out, size_t outcap,
+                      int16_t x, int16_t y,
+                      uint8_t rotation, uint8_t font, uint8_t rg,
+                      const char *str);
+
+/*
+ * Set the colour of the shapes that follow: color (0x3D), one byte, the colour
+ * counterpart of the grey level (0x30).
+ *   0xFF 0x3D 0x00 0x06  rg  0xAA
+ * ONLY for glasses with a colour display.
+ */
+size_t AL_BuildPenRG(uint8_t *out, size_t outcap, uint8_t rg);
+
+/*
+ * True when the glasses' Hardware Revision String (GATT 0x2A27) names a colour
+ * display. The string reads ALKxx-MDPyyzzzz, where MDP08 is the colour module
+ * and MDP05 the grey one. Anything else — NULL, empty, a module nobody has
+ * described yet — is NOT colour: the colour commands exist only on colour
+ * glasses, while the grey ones work on both.
+ */
+bool AL_HwRevisionIsColor(const char *hw);
 
 /*
  * Build a two-point graphics frame — line (0x32), rect (0x33) or rectf (0x34),

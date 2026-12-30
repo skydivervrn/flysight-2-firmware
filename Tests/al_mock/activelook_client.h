@@ -26,5 +26,7 @@ bool       FS_ActiveLook_Client_TerminatePending(void);
 tBleStatus FS_ActiveLook_Client_EnableBatteryNotifications(void);
 bool       FS_ActiveLook_Client_CanSend(void);
 uint16_t   FS_ActiveLook_Client_GetMTU(void);
+void       FS_ActiveLook_Client_WantDisplay(void);
+void       FS_ActiveLook_Client_PollDisplay(void);
 
 #endif

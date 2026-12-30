@@ -47,8 +47,10 @@ int main(void)
 	/* 1b. Unit suffixes are OFF in the built-in layout, every element —
 	 *     the positions above were approved on hardware with bare numbers, so
 	 *     an untouched device must not suddenly grow "km/h" into its neighbour. */
-	for (uint8_t i = 0; i < l.count; i++)
+	for (uint8_t i = 0; i < l.count; i++) {
 		CHECK(l.el[i].show_units == 0);
+		CHECK(l.el[i].color == FS_HUD_COLOR_DEFAULT);
+	}
 
 	/* 2. With no offset, an element draws exactly where it says. */
 	CHECK(FS_HudLayout_Place(&l, 2, &x, &y) == 1);
@@ -132,6 +134,7 @@ int main(void)
 	CHECK(el.field == FS_HUD_FIELD_HEADING);
 	CHECK(el.x == 268 && el.y == 208 && el.font == 3);
 	CHECK(el.show_units == 0);
+	CHECK(el.color == FS_HUD_COLOR_DEFAULT);   /* same reuse, same rule */
 	el.show_units = 1;
 	FS_HudLayout_DefaultSlot(3, FS_HUD_FIELD_GPS_ALT, &el);
 	CHECK(el.field == FS_HUD_FIELD_GPS_ALT);
@@ -140,13 +143,17 @@ int main(void)
 
 	/* The status line keeps its own small-font defaults wherever it lands. */
 	el.show_units = 1;
+	el.color = 0xC3;
 	FS_HudLayout_DefaultSlot(2, FS_HUD_FIELD_INFO, &el);
 	CHECK(el.x == 296 && el.y == 232 && el.font == 0);
+	CHECK(el.color == FS_HUD_COLOR_DEFAULT);
 	CHECK(el.show_units == 0);
 
 	/* Past the built-in rows there is no default position to inherit. */
 	el.show_units = 1;
+	el.color = 0xC3;
 	FS_HudLayout_DefaultSlot(FS_HUD_DEFAULT_SLOTS, FS_HUD_FIELD_DIVE, &el);
+	CHECK(el.color == FS_HUD_COLOR_DEFAULT);
 	CHECK(el.field == FS_HUD_FIELD_DIVE);
 	CHECK(el.x == 0 && el.y == 0);
 	CHECK(el.show_units == 0);
@@ -247,6 +254,7 @@ int main(void)
 	{
 		CHECK(l.el[i].units == FS_HUD_UNITS_METRIC);
 		CHECK(l.el[i].show_units == 0);
+		CHECK(l.el[i].color == FS_HUD_COLOR_DEFAULT);
 	}
 	CHECK(l.el[0].field == FS_HUD_FIELD_INFO);   /* field 100, unchanged */
 	CHECK(l.el[0].x == 296 && l.el[0].y == 232 && l.el[0].font == 0);
@@ -260,9 +268,9 @@ int main(void)
 		/* Added: 100 present, 106 absent. Copies everything from the FIRST
 		 * 100, not the second, and appends at the end. */
 		memset(&c, 0, sizeof(c));
-		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_HSPEED, 268, 208, 3, 0, 0, 0 };
-		c.el[1] = (FS_HudElement_t){ FS_HUD_FIELD_INFO,   280, 220, 6, 1, 2, 1 };
-		c.el[2] = (FS_HudElement_t){ FS_HUD_FIELD_INFO,    10,  10, 0, 0, 0, 0 };
+		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_HSPEED, 268, 208, 3, 0, 0, 0, 0 };
+		c.el[1] = (FS_HudElement_t){ FS_HUD_FIELD_INFO,   280, 220, 6, 1, 2, 1, 0xC3 };
+		c.el[2] = (FS_HudElement_t){ FS_HUD_FIELD_INFO,    10,  10, 0, 0, 0, 0, 0 };
 		c.count = 3;
 		CHECK(FS_HudLayout_EnsureFlightTime(&c) == 1);
 		CHECK(c.count == 4);
@@ -270,6 +278,7 @@ int main(void)
 		CHECK(c.el[3].x == 280 && c.el[3].y == 220 && c.el[3].font == 6);
 		CHECK(c.el[3].units == 1 && c.el[3].decimals == 2);
 		CHECK(c.el[3].show_units == 1);
+		CHECK(c.el[3].color == 0xC3);
 		/* The elements already there are untouched. */
 		CHECK(c.el[0].field == FS_HUD_FIELD_HSPEED && c.el[0].x == 268);
 		CHECK(c.el[1].field == FS_HUD_FIELD_INFO && c.el[1].x == 280);
@@ -280,11 +289,11 @@ int main(void)
 
 		/* The pre-v0.0.46 template shape: data rows first, 100 last. */
 		memset(&c, 0, sizeof(c));
-		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_HSPEED,   268, 208, 3, 0, 0, 0 };
-		c.el[1] = (FS_HudElement_t){ FS_HUD_FIELD_VSPEED,   134, 208, 3, 0, 0, 0 };
-		c.el[2] = (FS_HudElement_t){ FS_HUD_FIELD_GLIDE,    250, 147, 4, 0, 2, 0 };
-		c.el[3] = (FS_HudElement_t){ FS_HUD_FIELD_BARO_ALT, 250,  73, 4, 0, 0, 0 };
-		c.el[4] = (FS_HudElement_t){ FS_HUD_FIELD_INFO,     296, 232, 0, 0, 0, 0 };
+		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_HSPEED,   268, 208, 3, 0, 0, 0, 0 };
+		c.el[1] = (FS_HudElement_t){ FS_HUD_FIELD_VSPEED,   134, 208, 3, 0, 0, 0, 0 };
+		c.el[2] = (FS_HudElement_t){ FS_HUD_FIELD_GLIDE,    250, 147, 4, 0, 2, 0, 0 };
+		c.el[3] = (FS_HudElement_t){ FS_HUD_FIELD_BARO_ALT, 250,  73, 4, 0, 0, 0, 0 };
+		c.el[4] = (FS_HudElement_t){ FS_HUD_FIELD_INFO,     296, 232, 0, 0, 0, 0, 0 };
 		c.count = 5;
 		CHECK(FS_HudLayout_EnsureFlightTime(&c) == 1);
 		CHECK(c.count == 6);
@@ -293,8 +302,8 @@ int main(void)
 
 		/* No-op: the card already places its own 106, wherever that is. */
 		memset(&c, 0, sizeof(c));
-		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_INFO,     296, 232, 0, 0, 0, 0 };
-		c.el[1] = (FS_HudElement_t){ FS_HUD_FIELD_FLT_TIME, 150, 100, 2, 0, 0, 0 };
+		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_INFO,     296, 232, 0, 0, 0, 0, 0 };
+		c.el[1] = (FS_HudElement_t){ FS_HUD_FIELD_FLT_TIME, 150, 100, 2, 0, 0, 0, 0 };
 		c.count = 2;
 		CHECK(FS_HudLayout_EnsureFlightTime(&c) == 0);
 		CHECK(c.count == 2);
@@ -302,10 +311,10 @@ int main(void)
 
 		/* No-op: no 100. Split pieces only are left alone. */
 		memset(&c, 0, sizeof(c));
-		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_AL_BATT, 296, 232, 0, 0, 0, 0 };
-		c.el[1] = (FS_HudElement_t){ FS_HUD_FIELD_SATS,    200, 232, 0, 0, 0, 0 };
-		c.el[2] = (FS_HudElement_t){ FS_HUD_FIELD_VERSION, 100, 232, 0, 0, 0, 0 };
-		c.el[3] = (FS_HudElement_t){ FS_HUD_FIELD_HSPEED,  268, 208, 3, 0, 0, 0 };
+		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_AL_BATT, 296, 232, 0, 0, 0, 0, 0 };
+		c.el[1] = (FS_HudElement_t){ FS_HUD_FIELD_SATS,    200, 232, 0, 0, 0, 0, 0 };
+		c.el[2] = (FS_HudElement_t){ FS_HUD_FIELD_VERSION, 100, 232, 0, 0, 0, 0, 0 };
+		c.el[3] = (FS_HudElement_t){ FS_HUD_FIELD_HSPEED,  268, 208, 3, 0, 0, 0, 0 };
 		c.count = 4;
 		CHECK(FS_HudLayout_EnsureFlightTime(&c) == 0);
 		CHECK(c.count == 4);
@@ -317,9 +326,9 @@ int main(void)
 
 		/* No-op: full. Nothing the wearer placed is pushed out. */
 		memset(&c, 0, sizeof(c));
-		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_INFO, 296, 232, 0, 0, 0, 0 };
+		c.el[0] = (FS_HudElement_t){ FS_HUD_FIELD_INFO, 296, 232, 0, 0, 0, 0, 0 };
 		for (uint8_t i = 1; i < FS_HUD_MAX_ELEMENTS; i++)
-			c.el[i] = (FS_HudElement_t){ FS_HUD_FIELD_HSPEED, 268, 208, 3, 0, 0, 0 };
+			c.el[i] = (FS_HudElement_t){ FS_HUD_FIELD_HSPEED, 268, 208, 3, 0, 0, 0, 0 };
 		c.count = FS_HUD_MAX_ELEMENTS;
 		CHECK(FS_HudLayout_EnsureFlightTime(&c) == 0);
 		CHECK(c.count == FS_HUD_MAX_ELEMENTS);

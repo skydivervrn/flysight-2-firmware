@@ -6,6 +6,8 @@
 
 #include <stdint.h>
 
+uint32_t HAL_GetTick(void);   /* activelook_client.c only */
+
 /* --- app_conf.h: task ids and scheduler priorities --- */
 #define CFG_TASK_FS_ACTIVELOOK_ID   0
 #define CFG_TASK_START_SCAN_ID      1

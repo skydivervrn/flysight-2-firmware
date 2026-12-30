@@ -20,6 +20,9 @@
 **         the pressure at the moment the glasses happened to link up;
 **   F1-c  a tick must finish a half-sent frame before building another, so
 **         the glasses never see HOLD, HOLD (a second hold inside an open one).
+**  And per-field colour (0.0.49): which commands carry it, that a grey display
+**  never receives one, and that the worst frame still ends with its FLUSH. That
+**  a layout WITHOUT colour is unchanged is test_mode0_golden's job.
 ****************************************************************************/
 #include <stdio.h>
 #include <string.h>
@@ -35,6 +38,7 @@
 #include "vbat.h"
 #include "engo_bind.h"
 #include "flight_detect.h"
+#include "comp_corridor.h"
 
 /* ---------------- check harness ---------------- */
 static int g_checks = 0, g_fail = 0;
@@ -59,8 +63,9 @@ const FS_VBAT_Data_t   *FS_VBAT_GetData(void) { return &g_vbat; }
 const FS_Baro_Data_t   *FS_Baro_GetData(void) { return &g_baro; }
 void FS_EngoBind_LogLinkedOnce(void) { }
 /* flight_detect.c is not linked: the renderer only asks two questions of it,
- * and "on the ground, no clock" is the state these tests want. */
-bool FS_FlightDetect_InFlight(void) { return false; }
+ * and "on the ground, no clock" is the state most of these tests want. */
+static bool g_inFlight;
+bool FS_FlightDetect_InFlight(void) { return g_inFlight; }
 bool FS_FlightDetect_ElapsedSec(uint32_t *out) { (void)out; return false; }
 
 /* ---------------- log mock ---------------- */
@@ -103,6 +108,8 @@ tBleStatus FS_ActiveLook_Client_WriteWithoutResp(const uint8_t *data, uint16_t l
 	return BLE_STATUS_SUCCESS;
 }
 bool    FS_ActiveLook_Client_CanSend(void) { return true; }
+static bool g_colorDisplay;
+bool    FS_ActiveLook_Client_IsColorDisplay(void) { return g_colorDisplay; }
 uint8_t FS_ActiveLook_Client_GetBatteryLevel(void) { return 80; }
 
 /* The string of the LAST txt packet drawn at (x,y), or NULL. Frame layout:
@@ -158,6 +165,8 @@ static void reset_world(void)
 	g_pktN = 0;
 	g_logN = 0;
 	g_acceptLeft = -1;
+	g_inFlight = false;
+	g_colorDisplay = false;
 }
 
 /* What the barometer driver does for one good read: update the struct, then
@@ -370,8 +379,260 @@ static void test_no_hold_inside_hold(void)
 	CHECK(alt_is_number(last_text_at(ALT_X, ALT_Y), 990, 1010));
 }
 
+/* ---------------- per-field colour ---------------- */
+
+static FS_HudElement_t *add_el(uint8_t field, int16_t x, int16_t y, uint8_t font,
+                               uint8_t show, uint8_t color)
+{
+	FS_HudElement_t *el = &g_cfg.al_layout.el[g_cfg.al_layout.count++];
+	memset(el, 0, sizeof(*el));
+	el->field = field;  el->x = x;  el->y = y;  el->font = font;
+	el->show_units = show;  el->color = color;
+	return el;
+}
+
+static void color_world(bool colorDisplay)
+{
+	reset_world();
+	g_cfg.al_layout.count = 0;
+	g_cfg.max_dist = 10000;
+	g_colorDisplay = colorDisplay;
+	FS_CompCorridor_Init();
+	FS_ActiveLook_Mode0_ResetBaroRef();
+	baro_sample(P_GROUND);
+}
+
+/* "38:3C 34 34 37:0F" — every packet's opcode, with the colour byte of the
+ * ones that carry a colour. One glance says what is painted how. */
+static const char *frame_ops(void)
+{
+	static char s[2000];
+	char *p = s;
+	*p = '\0';
+	for (int i = 0; i < g_pktN; i++) {
+		const uint8_t *k = g_pkt[i];
+		if (k[1] == AL_CMD_TXT || k[1] == AL_CMD_RG_TXT)
+			p += sprintf(p, "%02X:%02X ", k[1], k[10]);
+		else if (k[1] == AL_CMD_COLOR || k[1] == AL_CMD_RG_PEN)
+			p += sprintf(p, "%02X:%02X ", k[1], k[4]);
+		else
+			p += sprintf(p, "%02X ", k[1]);
+	}
+	return s;
+}
+#define CHECK_OPS(want) do { \
+	g_checks++; \
+	if (strcmp(frame_ops(), (want)) != 0) { g_fail++; \
+		printf("FAIL line %d:\n  want %s\n  got  %s\n", __LINE__, (want), frame_ops()); } \
+} while (0)
+
+static void one_frame(void)
+{
+	FS_ActiveLook_Mode0_Init();
+	g_pktN = 0;
+	hud_tick();
+}
+
+static void have_fix(void)
+{
+	g_gnss.gpsFix = 3;
+	g_gnss.gSpeed = 3000;
+	g_gnss.velD   = 30000;
+	g_cfg.lat = 1000000;             /* a destination, ~11 km north */
+}
+
+/* The value and its unit take the colour; the neighbour without one does not. */
+static void test_color_text(void)
+{
+	color_world(true);
+	have_fix();
+	add_el(FS_HUD_FIELD_HSPEED,  268, 208, 3, 1, 0xC3);
+	add_el(FS_HUD_FIELD_VSPEED,  134, 208, 3, 1, 0);
+	add_el(FS_HUD_FIELD_AL_BATT, 296, 232, 0, 1, 0x01);
+	one_frame();
+	CHECK_OPS("39 01 3E:C3 3E:C3 37:0F 37:0F 3E:01 39 ");
+
+	/* The status prefix is part of the piece's one string. */
+	CHECK(strcmp((const char *)&g_pkt[6][11], "A:80%") == 0);
+
+	/* The same card on a grey display: not one colour command. */
+	g_colorDisplay = false;
+	one_frame();
+	CHECK_OPS("39 01 37:0F 37:0F 37:0F 37:0F 37:0F 39 ");
+}
+
+/* The arrow: pen before the frame and the lines, caption in the same colour;
+ * without a fix, the bang inside the frame too. */
+static void test_color_arrow(void)
+{
+	color_world(true);
+	have_fix();
+	add_el(FS_HUD_FIELD_NAV_ARROW, 250, 160, 5, 1, 0x3C);
+	one_frame();
+	CHECK_OPS("39 01 3D:3C 33 32 32 32 3E:3C 39 ");
+
+	g_gnss.gpsFix = 0;
+	one_frame();
+	CHECK_OPS("39 01 3D:3C 33 3E:3C 3E:3C 39 ");
+}
+
+/* The pen changes only when it has to, and comes back to grey for an element
+ * that asked for nothing. */
+static void test_color_pen_switches(void)
+{
+	color_world(true);
+	have_fix();
+	add_el(FS_HUD_FIELD_NAV_ARROW, 250, 160, 3, 0, 0x3C);
+	add_el(FS_HUD_FIELD_NAV_ARROW, 150, 160, 3, 0, 0x3C);
+	add_el(FS_HUD_FIELD_NAV_ARROW,  70, 160, 3, 0, 0xC3);
+	add_el(FS_HUD_FIELD_NAV_ARROW, 250,  80, 3, 0, 0);
+	add_el(FS_HUD_FIELD_NAV_ARROW, 150,  80, 3, 0, 0);
+	one_frame();
+	CHECK_OPS("39 01 "
+	          "3D:3C 33 32 32 32 3E:3C "
+	          "33 32 32 32 3E:3C "
+	          "3D:C3 33 32 32 32 3E:C3 "
+	          "30:0F 33 32 32 32 37:0F "
+	          "33 32 32 32 37:0F "
+	          "39 ");
+
+	/* The next frame sets its pen again: the glasses still hold the last one. */
+	g_pktN = 0;
+	g_gnss.heading = 90 * 100000;
+	hud_tick();
+	CHECK(strncmp(frame_ops(), "39 01 3D:3C 33 ", 15) == 0);
+}
+
+/* Open the Validation Window at lat 0 flying north, then fly `lon` off it. */
+static void open_lane(int32_t lon)
+{
+	g_cfg.hud_mode = 1;
+	g_cfg.comp_lat = 1000000;
+	g_inFlight = true;
+	for (int i = 0; i <= 60; i++) {
+		g_gnss.iTOW = 100000u + 200u * (uint32_t)i;
+		FS_CompCorridor_Update(&g_gnss);
+	}
+	g_gnss.iTOW += 200u;
+	g_gnss.lat = 100000;
+	g_gnss.lon = lon;
+	FS_CompCorridor_Update(&g_gnss);
+	CHECK(FS_CompCorridor_Started());
+}
+
+static void test_color_lane(void)
+{
+	color_world(true);
+	have_fix();
+	add_el(FS_HUD_FIELD_FLT_TIME, 296, 232, 0, 0, 0x04);
+
+	/* Before the window opens the slot is a clock, and coloured text. */
+	g_cfg.hud_mode = 1;
+	g_inFlight = true;
+	one_frame();
+	CHECK_OPS("39 01 3E:04 39 ");
+
+	open_lane(5000);                     /* ~55 m: centre bar and two rungs */
+	one_frame();
+	CHECK(strncmp(frame_ops(), "39 01 3D:04 ", 12) == 0);
+	CHECK(strstr(frame_ops(), "30:") == NULL);
+	CHECK(strstr(frame_ops(), "37:") == NULL);
+	CHECK(g_pktN > 5);
+}
+
+/* Seven arrows and a full lane, every one its own colour: the dearest frame the
+ * renderer can build. It has to fit, i.e. to end with its FLUSH. */
+static void test_color_worst_frame(void)
+{
+	color_world(true);
+	have_fix();
+	for (int i = 0; i < FS_HUD_MAX_ELEMENTS - 1; i++)
+		add_el(FS_HUD_FIELD_NAV_ARROW, (int16_t)(60 + 30 * i), 160, 0, 1,
+		       (uint8_t)(1 + i));
+	add_el(FS_HUD_FIELD_FLT_TIME, 296, 232, 0, 0, 0xFF);
+	/* ~295 m: eleven rungs. The twelfth is drawn at 300.0 m and nowhere else
+	 * (past it the ladder turns into one block), so this frame is one packet
+	 * short of the bound the #error in activelook_mode0.c works from. */
+	open_lane(26500);
+	one_frame();
+
+	CHECK(g_pktN == 7 * 6 + (1 + 1 + FS_COMP_MAX_BARS - 1) + 3);
+	CHECK(g_pkt[g_pktN - 1][1] == AL_CMD_HOLD_FLUSH);
+	CHECK(g_pkt[g_pktN - 1][4] == AL_FLUSH);
+	CHECK(holds_balanced());
+	CHECK(log_count("ENGO frame full") == 0);
+}
+
+/* The glasses name their display a moment after the first frames. A reading that
+ * stands still must take its colour then, not when it next happens to move —
+ * and a layout with no colour must not be redrawn for it. */
+static void test_color_arrives_late(void)
+{
+	color_world(false);
+	add_el(FS_HUD_FIELD_BARO_ALT, ALT_X, ALT_Y, 3, 0, 0x3C);
+	one_frame();
+	CHECK_OPS("39 01 37:0F 39 ");
+
+	g_pktN = 0;
+	baro_sample(P_GROUND);
+	hud_tick();
+	CHECK(g_pktN == 0);                  /* nothing moved, nothing sent */
+
+	g_colorDisplay = true;
+	baro_sample(P_GROUND);
+	hud_tick();
+	CHECK_OPS("39 01 3E:3C 39 ");
+
+	g_pktN = 0;
+	baro_sample(P_GROUND);
+	hud_tick();
+	CHECK(g_pktN == 0);                  /* once, not on every tick */
+
+	color_world(false);
+	add_el(FS_HUD_FIELD_BARO_ALT, ALT_X, ALT_Y, 3, 0, 0);
+	one_frame();
+	g_pktN = 0;
+	g_colorDisplay = true;
+	baro_sample(P_GROUND);
+	hud_tick();
+	CHECK(g_pktN == 0);
+}
+
+/* Who wants to know what display the glasses have. */
+static void test_wants_color(void)
+{
+	color_world(false);
+	add_el(FS_HUD_FIELD_HSPEED, 268, 208, 3, 0, 0);
+	add_el(FS_HUD_FIELD_INFO,   296, 232, 0, 0, 0);
+	FS_ActiveLook_Mode0_Init();
+	CHECK(!FS_ActiveLook_Mode0_WantsColor());
+
+	g_cfg.al_layout.el[1].color = 0xC3;
+	FS_ActiveLook_Mode0_Init();
+	CHECK(FS_ActiveLook_Mode0_WantsColor());
+
+	/* An empty slot draws nothing, so its colour is nobody's. */
+	g_cfg.al_layout.el[1].field = FS_HUD_FIELD_NONE;
+	FS_ActiveLook_Mode0_Init();
+	CHECK(!FS_ActiveLook_Mode0_WantsColor());
+
+	/* A file that positions nothing gets the built-in layout, whatever colours
+	 * its own unused list names. */
+	g_cfg.al_layout.el[0].color = 0xC3;
+	g_cfg.al_layout_valid = 0;
+	FS_ActiveLook_Mode0_Init();
+	CHECK(!FS_ActiveLook_Mode0_WantsColor());
+}
+
 int main(void)
 {
+	test_wants_color();
+	test_color_text();
+	test_color_arrow();
+	test_color_pen_switches();
+	test_color_lane();
+	test_color_worst_frame();
+	test_color_arrives_late();
 	test_zero_point_set_before_glasses();
 	test_stale_baro_shows_dashes();
 	test_never_sampled_shows_dashes();
