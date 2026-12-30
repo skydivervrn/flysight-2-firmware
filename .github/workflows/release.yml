@@ -62,6 +62,14 @@ jobs:
           test -f build/UserApp.bin
           strings build/FlySight.elf | grep -q "$GITHUB_REF_NAME"
 
+      # The encryption script needs coincurve, which ships ready-built wheels
+      # for a fixed set of Python versions. The runner's own python3 moves on
+      # with the image (3.14 on ubuntu-26.04) and then pip falls back to
+      # building it from source, which fails. So this Python is pinned.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Encrypt for every batch
         run: |
           python3 -m venv .venv

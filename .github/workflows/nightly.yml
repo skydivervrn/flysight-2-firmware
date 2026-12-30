@@ -70,6 +70,14 @@ jobs:
           # the stamped version must really be in the image, or the marker lies
           strings build/FlySight.elf | grep -q '${{ steps.ver.outputs.hud }}'
 
+      # The encryption script needs coincurve, which ships ready-built wheels
+      # for a fixed set of Python versions. The runner's own python3 moves on
+      # with the image (3.14 on ubuntu-26.04) and then pip falls back to
+      # building it from source, which fails. So this Python is pinned.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - name: Encrypt for every batch
         run: |
           python3 -m venv .venv
